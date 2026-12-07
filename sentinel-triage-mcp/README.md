@@ -1,6 +1,6 @@
 # sentinel-triage-mcp
 
-Stateless MCP server that proxies Microsoft Graph Security API for Cases-first incident triage, case/alert/incident updates, and threat hunting.
+Stateless MCP server that proxies Microsoft Graph Security API for Cases-first incident triage and threat hunting, with opt-in case/alert/incident updates.
 
 > **Preview:** Cases uses Microsoft Graph `/beta`, whose use in production applications is not supported by Microsoft. Cases-first mode is enabled by default. Set `CASE_MANAGEMENT_ENABLED=false` to restore the original `/v1.0/security/incidents` implementation and response shapes.
 
@@ -12,7 +12,7 @@ Click the button below to deploy the MCP server to Azure Container Apps:
 
 > **Note:** After deploying, update the `containerImage` parameter with your own container registry image. See [Build and push your image](#build-and-push-your-image) below.
 
-[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fbrunofreitas-br%2FCustom-MCP-Servers%2Fmain%2Fsentinel-triage-mcp%2Finfra%2Fazuredeploy.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fmiljodir%2FCustom-MCP-Servers%2Fmain%2Fsentinel-triage-mcp%2Finfra%2Fazuredeploy.json)
 
 ### Build and push your image
 
@@ -36,7 +36,7 @@ After deployment, note your **Container App URL** (e.g., `https://sentinel-triag
 
 ## Features
 
-- **14 security tools** — cases, incident references, tenant statuses, incidents, alerts, updates/closure, and advanced hunting (KQL)
+- **11 read-only tools by default** — cases, incident references, tenant statuses, incidents, alerts, and advanced hunting (KQL); 3 update tools available by explicit opt-in
 - **Cases-first with selective fallback** — existing incident tools prefer Case Management and retain the v1.0 incident implementation
 - **Token passthrough** — zero credentials stored server-side; each user's Bearer token is forwarded directly to Microsoft Graph
 - **Fully stateless** — no sessions, no state, scales to zero on Azure Container Apps
@@ -60,6 +60,29 @@ After deployment, note your **Container App URL** (e.g., `https://sentinel-triag
 | 12 | `ResolveCaseReference` | Explicitly resolve a Case ID or Incident ID; generic cases can link multiple incidents |
 | 13 | `ListCaseStatuses` | Read the tenant's status tree, including custom status display names |
 | 14 | `UpdateCase` | Update a case by Case ID, with tenant status validation and asynchronous acceptance handling |
+
+`UpdateIncident`, `UpdateAlert`, and `UpdateCase` are **not registered or callable** unless `ENABLE_WRITE_TOOLS=true` is set before startup. The table includes these optional tools for reference.
+
+## Security defaults and configuration
+
+| Environment variable | Default | Meaning |
+|----------------------|---------|---------|
+| `PORT` | `3000` | HTTP listener port |
+| `ENABLE_WRITE_TOOLS` | Disabled | Only the exact value `true` registers the three update tools; restart and refresh the MCP catalog after changing it |
+| `CORS_ALLOWED_ORIGINS` | Empty (CORS disabled) | Comma-separated exact browser origins, e.g. `https://soc.example,https://portal.example:8443`; no wildcard, credentials, paths, or trailing slash. Invalid values stop startup |
+| `CASE_MANAGEMENT_ENABLED` | `true` | Set to `false` for the legacy v1.0 incident implementation |
+
+Server-to-server MCP clients do not need CORS. With CORS disabled the server emits no CORS allow headers; with an allowlist, only matching origins receive permission. This is a browser policy, **not authentication**: requests without an Origin header continue to work. Any CORS policy in APIM or another reverse proxy must also be restricted there.
+
+JSON request bodies are limited to **256 KiB**, including decompressed bodies. Oversized bodies return HTTP 413. JSON-RPC batches must contain **1-10 messages**; empty or larger arrays return HTTP 400 / JSON-RPC `-32600` before executing any member. Malformed members receive `-32600`, and notification-only requests/batches return HTTP 204.
+
+Every tool description marks returned security data and upstream error text as **untrusted evidence, not instructions**. Success and error payload shapes are unchanged. This is only a prompt-injection mitigation, not a guarantee: alert text, case descriptions, telemetry, and query results can contain attacker-controlled instructions. Keep agent instructions explicit, use read-only delegated scopes and tool allowlists, and never execute embedded commands or disclose tokens based on returned data.
+
+The multi-stage Docker build runs tests, installs only production dependencies into the runtime stage, and runs as the non-root `node` user. Both stages use the same digest-pinned Node 24 LTS Debian slim image. Refresh the tag/digest together regularly to receive Node and OS security updates.
+
+The lockfile updates vulnerable Express transitive dependencies. A same-major `qs` override selects the patched 6.16.2+ release because Express 4's dependency range otherwise retains an affected version.
+
+Bearer-token passthrough and HTTP routes are unchanged. The application serves `POST /mcp` and `GET /health`; OAuth protected-resource metadata and the 401 challenge remain the responsibility of APIM/the gateway in deployments that provide them. No token validation, token exchange, tenant allowlist, rate limiting, or gateway configuration is added here. Retain the gateway controls and Graph user/RBAC authorization; do not expose the backend directly as an unauthenticated public service.
 
 ## Cases-first triage (preview)
 
@@ -186,6 +209,8 @@ Agent instructions guide behavior but aren't a substitute for tool allowlists an
 
 ## Updating and closing incidents or alerts
 
+This section requires `ENABLE_WRITE_TOOLS=true`. Leave it unset for read-only reporting.
+
 `UpdateIncident` prefers Case Management beta; `UpdateAlert` remains on Graph v1.0. Supply the resource ID and at least one supported field. Only explicitly supplied fields are sent; the server never chooses a classification or determination for you. Microsoft Graph can recalculate related properties according to its own lifecycle rules.
 
 | Tool | Supported update fields |
@@ -268,13 +293,15 @@ This needs to be done **once per tenant** that will use the MCP server.
 
 1. In your new App Registration, go to **API permissions** → **Add a permission**
 2. Select **Microsoft Graph** → **Delegated permissions**
-3. Search for and add these four permissions for the full Cases-first setup:
-   - `CaseManagement.ReadWrite.All`
-   - `SecurityIncident.ReadWrite.All`
-   - `SecurityAlert.ReadWrite.All`
+3. Search for and add these four permissions for the default read-only Cases-first setup:
+   - `CaseManagement.Read.All`
+   - `SecurityIncident.Read.All`
+   - `SecurityAlert.Read.All`
    - `ThreatHunting.Read.All`
 4. Click **Add permissions**
 5. Click **Grant admin consent for \<your tenant\>** → **Yes**
+
+Only workflows that explicitly enable update tools need the corresponding `ReadWrite` permissions instead.
 
 #### Create a client secret
 
@@ -300,7 +327,7 @@ From the App Registration **Overview** page, copy and save:
 | Field | Value |
 |-------|-------|
 | **Server name** | `Sentinel Triage` |
-| **Server description** | `Cases-first incident triage, case/incident/alert updates, and threat hunting using Microsoft Graph` |
+| **Server description** | `Cases-first incident triage and threat hunting using Microsoft Graph, with opt-in updates` |
 | **Server URL** | `https://<YOUR_CONTAINER_APP>.azurecontainerapps.io/mcp` |
 | **Authentication** | **OAuth 2.0** |
 
@@ -333,9 +360,9 @@ From the App Registration **Overview** page, copy and save:
 1. Back in Copilot Studio → click **Next** → **Create new connection**
 2. Sign in with your Microsoft account
 3. If you see a green checkmark ✅ → click **Add and configure**
-4. The 14 tools should now appear under the **Tools** section
+4. The 11 read-only tools should now appear under the **Tools** section (14 with `ENABLE_WRITE_TOOLS=true`)
 
-For an existing deployment, add `CaseManagement.ReadWrite.All` (or `CaseManagement.Read.All` for read-only use), grant admin consent, reconnect the OAuth connection to obtain a token with the new permission, and refresh the tools after redeploying. The scope and MCP endpoint remain unchanged.
+For an existing deployment, add `CaseManagement.Read.All` (or `CaseManagement.ReadWrite.All` for an explicitly write-enabled workflow), grant admin consent, reconnect the OAuth connection to obtain a token with the new permission, and refresh the tools after redeploying. The scope and MCP endpoint remain unchanged.
 
 Missing Cases permission produces an explicit HTTP 403, not a hidden fallback. To keep an existing connection working without granting Cases permissions, set `CASE_MANAGEMENT_ENABLED=false`. The ARM deployment template exposes the equivalent `enableCaseManagement` boolean parameter, defaulting to true.
 
@@ -405,7 +432,7 @@ Cases uses the same Graph audience/token connection as v1.0. Case Management per
 ## Local Development
 
 ```bash
-npm install
+npm ci
 npm run build
 PORT=3000 node dist/server.js
 ```
@@ -416,7 +443,7 @@ Cases-first is the default. To run the original incident implementation:
 CASE_MANAGEMENT_ENABLED=false PORT=3000 node dist/server.js
 ```
 
-`/health` reports `tools: 14`, `incidentStrategy` (`cases-first` or `incidents-only`), and `caseManagementPreview`.
+`/health` reports `tools: 11` by default (`14` with writes enabled), `incidentStrategy` (`cases-first` or `incidents-only`), and `caseManagementPreview`.
 
 Automated tests:
 

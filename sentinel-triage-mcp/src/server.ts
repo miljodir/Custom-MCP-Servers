@@ -11,6 +11,13 @@ const SERVER_NAME = 'sentinel-triage-proxy';
 const SERVER_VERSION = '2.0.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const CASE_MANAGEMENT_ENABLED = caseManagementEnabled();
+const MAX_BATCH_SIZE = 10;
+const corsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean);
+for (const origin of corsOrigins) {
+  if (origin.includes('*') || !URL.canParse(origin) || !['http:', 'https:'].includes(new URL(origin).protocol) || new URL(origin).origin !== origin) {
+    throw new Error('CORS_ALLOWED_ORIGINS must contain comma-separated exact HTTP(S) origins without paths or wildcards');
+  }
+}
 
 // ── Register all tools at startup ────────────────────────────────
 registerAllTools();
@@ -39,7 +46,18 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-async function handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
+function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const msg = value as Record<string, unknown>;
+  return msg.jsonrpc === '2.0' && typeof msg.method === 'string'
+    && (msg.id === undefined || msg.id === null || typeof msg.id === 'string' || typeof msg.id === 'number')
+    && (msg.params === undefined || (typeof msg.params === 'object' && msg.params !== null && !Array.isArray(msg.params)));
+}
+
+async function handleMessage(msg: unknown): Promise<JsonRpcResponse | null> {
+  if (!isJsonRpcRequest(msg)) {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+  }
   // Notifications (no id) — acknowledge silently
   if (msg.id === undefined || msg.id === null) {
     // notifications/initialized, notifications/cancelled, etc.
@@ -66,10 +84,10 @@ async function handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | nul
       };
 
     case 'tools/call': {
-      const toolName = msg.params?.name as string | undefined;
+      const toolName = msg.params?.name;
       const toolArgs = (msg.params?.arguments ?? {}) as Record<string, unknown>;
 
-      if (!toolName) {
+      if (typeof toolName !== 'string' || !toolName) {
         return {
           jsonrpc: '2.0',
           id: msg.id,
@@ -121,12 +139,14 @@ async function handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | nul
 
 // ── Express app ──────────────────────────────────────────────────
 const app = express();
-app.use(cors({
-  origin: '*',
-  exposedHeaders: ['mcp-session-id'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'mcp-session-id'],
-}));
-app.use(express.json({ limit: '4mb' }));
+if (corsOrigins.length > 0) {
+  app.use(cors({
+    origin: corsOrigins,
+    exposedHeaders: ['mcp-session-id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'mcp-session-id'],
+  }));
+}
+app.use(express.json({ limit: '256kb' }));
 
 // Health check
 app.get('/health', (_req, res) => {
@@ -149,6 +169,14 @@ app.post('/mcp', async (req, res) => {
 
     // Batch request (array of messages)
     if (Array.isArray(body)) {
+      if (body.length === 0 || body.length > MAX_BATCH_SIZE) {
+        res.status(400).json({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: `Batch must contain between 1 and ${MAX_BATCH_SIZE} messages` },
+        });
+        return;
+      }
       const results: JsonRpcResponse[] = [];
       for (const msg of body) {
         const result = await handleMessage(msg);
@@ -156,7 +184,8 @@ app.post('/mcp', async (req, res) => {
           results.push(result);
         }
       }
-      res.json(results);
+      if (results.length === 0) res.status(204).end();
+      else res.json(results);
       return;
     }
 

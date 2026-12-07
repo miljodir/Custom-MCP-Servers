@@ -6,6 +6,7 @@ import { userTokenStore } from '../dist/apiClient.js';
 import { getTool, listTools } from '../dist/toolRegistry.js';
 import { registerAllTools } from '../dist/tools/index.js';
 
+process.env.ENABLE_WRITE_TOOLS = 'true';
 registerAllTools();
 process.env.CASE_MANAGEMENT_ENABLED = 'false';
 

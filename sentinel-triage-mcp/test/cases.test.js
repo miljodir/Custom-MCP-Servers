@@ -8,6 +8,7 @@ import { getTool, listTools } from '../dist/toolRegistry.js';
 import { registerAllTools } from '../dist/tools/index.js';
 
 process.env.CASE_MANAGEMENT_ENABLED = 'true';
+process.env.ENABLE_WRITE_TOOLS = 'true';
 registerAllTools();
 
 const namespace = 'microsoft.graph.security.caseManagement';

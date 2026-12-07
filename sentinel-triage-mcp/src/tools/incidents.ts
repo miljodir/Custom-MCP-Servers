@@ -86,6 +86,7 @@ export function registerIncidentTools() {
 
   registerTool({
     name: 'UpdateIncident',
+    requiresWriteAccess: true,
     description: 'Update a verified Incident ID, never an unverified Case ID. Cases-first; legacy-only fields such as customTags/summary route the complete PATCH to v1.0 incidents. Do not drop fields or change tools to bypass errors. Stop on 401/403; fallback is MCP-managed. Cases 202 is accepted, not completed, and never replayed. Requires delegated CaseManagement.ReadWrite.All and SecurityIncident.ReadWrite.All for fallback',
     inputSchema: {
       type: 'object',

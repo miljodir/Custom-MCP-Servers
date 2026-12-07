@@ -64,6 +64,7 @@ export function registerAlertTools() {
 
   registerTool({
     name: 'UpdateAlert',
+    requiresWriteAccess: true,
     description: 'Update a security alert, including closing it with status resolved. Only supplied fields are sent to Microsoft Graph; classification and determination are never inferred. Requires SecurityAlert.ReadWrite.All',
     inputSchema: {
       type: 'object',
